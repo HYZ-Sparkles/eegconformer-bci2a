@@ -1,128 +1,142 @@
-# eegconformer-repro
+# EEG-Conformer on BCI IV-2a: Reproduction & Lightweight Improvements
 
-复现基准模型 EEG-Conformer 在 BCI IV-2a 上的成绩。术语见 `GLOSSARY.md`。
+> **Abstract**
+> This repository provides an end-to-end, bit-reproducible implementation of **EEG-Conformer** (Song et al., *IEEE TNSRE* 2023) on the **BCI Competition IV-2a** motor imagery benchmark, together with a frozen paired-comparison harness for evaluating lightweight and accuracy-oriented model variants. Across 9 subjects × 3 seeds (27 runs), our reproduction achieves **78.64%** mean best-epoch test accuracy (κ = **0.7152**), closely matching the paper's reported **78.66%** (κ = **0.7155**). Under the same frozen protocol, we evaluate 14 improvement directions and verify two lightweight improvements that reduce single-window FLOPs by more than 20% while passing non-inferiority testing (margin *a* = 0.75 pp, one-sided *p* < 0.05) with no secondary-metric reversal:
+> - **`layer-cut-1`** (`num_layers`: 6 → 1): **−23.68% FLOPs**, **−12.49% params**, **+0.31 pp** paired accuracy (*p* = 0.0218).
+> - **`filter-time-17`** (`filter_time_length`: 25 → 17): **−21.77% FLOPs**, **+0.04 pp** paired accuracy (*p* = 0.0297).
 
-## 环境
+---
 
-只需 [uv](https://docs.astral.sh/uv/)。Python 3.11 与全部依赖由 uv 装进项目目录内的 `.venv/`（解释器由 uv 自己管理，不写入系统），PyPI 镜像与 PyTorch CUDA 轮子镜像写在 `pyproject.toml` 的 `[[tool.uv.index]]`：
+## 分支导航
 
-```
+| 分支 | 内容 |
+| --- | --- |
+| `repro` | 基准模型 EEG-Conformer 在 BCI IV-2a 上的完整复现代码、结果与复现报告 |
+| `main` | 改进基座：冻结面校验、配对比较（`compare`）、复杂度账本（`ledger`）、全部已完结方向记录与负结果数据 |
+| `improve/layer-cut-1` | 成功改进变体 1：自注意力层数 6 → 1（FLOPs −23.68%，主读数 +0.31 点，非劣通过） |
+| `improve/filter-time-17` | 成功改进变体 2：时域卷积核长 25 → 17（FLOPs −21.77%，主读数 +0.04 点，非劣通过） |
+
+---
+
+## 环境、数据与复现
+
+### 环境
+
+只需 [uv](https://docs.astral.sh/uv/)。Python 3.11 与全部依赖由 uv 装进项目目录内的 `.venv/`：
+
+```bash
 uv sync
-```
-
-打印 Python、torch、CUDA 是否可用及显卡型号、braindecode、mne 的版本：
-
-```
 uv run eegconformer-repro env
 ```
 
-查看全部 CLI 子命令（`env` / `data` / `train` / `batch` / `summarize` / `report`）及各子命令参数说明：
+查看全部 CLI 子命令（`env` / `data` / `train` / `batch` / `summarize` / `report` / `compare`）及各子命令参数说明：
 
-```
+```bash
 uv run eegconformer-repro --help
 uv run eegconformer-repro <subcommand> --help
 ```
 
-## 测试与类型检查
+测试与类型检查：
 
-```
+```bash
 uv run pytest
 uv run ty check
 ```
 
-## 数据
+### 数据
 
-BCI IV-2a 原始数据放在 `data/`（已被 git 忽略），两个来源都要：
+BCI IV-2a 原始数据放在 `data/`（不随仓库分发），需下载官方两个压缩包：
 
 | 内容 | 来源 | 落位 |
 | --- | --- | --- |
 | 18 个原始 GDF（9 受试者 × 2 会话，420 MB） | `https://www.bbci.de/competition/download/competition_iv/BCICIV_2a_gdf.zip` | `data/BCICIV_2a_gdf/A01T.gdf` … `A09E.gdf` |
 | 18 份官方类别标签（7 KB） | `https://www.bbci.de/competition/iv/results/ds2a/true_labels.zip` | `data/true_labels/A01T.mat` … `A09E.mat` |
 
-第二份不能省：GDF 里只有会话 1 带类别 cue（事件 769 / 770 / 771 / 772），会话 2 只有 783「cue unknown」，评估会话的标签是赛后单独发布的，就是这份 7 KB 的 `true_labels.zip`（作者代码里 `preprocessing/BCIIV2a.m` 加载的 `true_labels` 目录）。
+校验与预处理检查：
 
-```
+```bash
 uv run eegconformer-repro data check
 uv run eegconformer-repro data prepare
 ```
 
-`data check` 逐个检查 36 个文件的齐全、可读与结构（GDF 25 通道 / 250 Hz / 288 试次，标签 288 个且每类 72），缺失时打印获取指引并返回非零。`data prepare` 走完整的数据管线，逐受试者逐会话打印试次数与类别分布，并对会话 1 交叉校验「GDF cue 事件推出的标签」与「官方标签」是否一致（9 个受试者均 100%）；试次数、类别分布或 cue 一致率不对就返回非零。`train` 在开始前对本次受试者跑同一套校验，数据不可用时打印原因与获取指引，不会把 MNE 的原始堆栈抛给用户。
+预处理与作者实现一致：以试次起始事件（768）为 0 点取 [2, 6] 秒（1000 采样点 × 22 路 EEG）；4–40 Hz 带通（6 阶 Chebyshev II、阻带 60 dB、零相位 `filtfilt`）；全局 Z-score 标准化（仅用会话 1 统计量套用到两个会话）。训练时每 step 做 S&R（Segmentation & Recombination，8 段 × 125 采样点，生成 72 个增强试次与 72 个真实试次拼接）。
 
-时间窗按作者代码 `preprocessing/BCIIV2a.m`：以试次起始事件（768）为 0 点，取第 500–1499 个采样点（即事件后 [2, 6] 秒、1000 个采样点），只保留 22 路 EEG、丢弃 3 路 EOG；会话 1 的 288 试次用于训练、会话 2 的 288 试次用于测试。预处理两步：4–40 Hz 带通（6 阶 Chebyshev II 型、阻带 60 dB、`filtfilt` 零相位，逐试次逐通道，系数与作者 MATLAB 的 `cheby2(6,60,[8 80]/250)` 完全一致）；全局标准化（会话 1 全部试次、全部通道、全部采样点算单一均值与标准差，原样套用到两个会话，与作者代码 `np.mean(self.allData)` / `np.std(self.allData)` 一致）。预处理在 float64 下完成，训练张量转 float32。
+### 复现命令
 
-## 训练与产物
-
-```
+```bash
 uv run eegconformer-repro train --subject S01 --seed 0 --epochs 2000
-```
-
-默认数据源是 `data/` 下的 BCI IV-2a 时间窗（`--data-root` 可换根目录）；`--toy-data` 换成玩具张量（22 通道 × 1000 采样点 × 4 类），仅供快速验证。默认即论文与作者代码的配置：braindecode 的 EEGConformer（卷积核 40、时间卷积核长 25、池化核 75 步 15、6 层自注意力 10 头、dropout 0.5 / 0.5 / 0.5 / 0.3），Adam、lr 2e-4、β=(0.5, 0.999)、无权重衰减、无学习率调度、batch 72、2000 轮。`--tiny-model` 换成极小模型；`--epochs` `--batch-size` `--checkpoint-interval` `--device` `--output` `--resume` 可覆盖。每一项的来源等级（论文页码 / 作者代码位置 / braindecode 参数名 / 自定）见 `docs/reproduction/hyperparameters.md`。
-
-每个训练 step 都做 S&R（Segmentation & Recombination，分段重组），照作者代码 `ExP.interaug`：从标准化后的训练集为每个类别随机抽 18 个试次，每个增强试次由 8 段 × 125 个采样点组成，第 j 段取自同类随机试次的第 j 段（时间顺序保留），72 个增强试次整体重排后与真实的 72 个试次拼接，一起前向，所以每步实际算 144 个试次的交叉熵。增强用的随机源是独立的 `np.random.RandomState(seed)`，同种子可复现。
-
-产物落在 `<output>/<subject>/seed-<seed>/`，格式固定如下：
-
-- `curve.csv`：每轮一行，列固定为 `epoch,train_loss,train_accuracy,test_loss,test_accuracy,epoch_seconds`，每轮写入后立即落盘。`train_accuracy` 是为与论文 Fig. 2（画的是训练损失与训练准确率）对照而记的；`train_loss` / `train_accuracy` 是该轮所有 batch 按试次数加权的均值，试次包含真实试次与 S&R 增强试次（作者代码只打印最后一个 batch 的值，见 `docs/reproduction/hyperparameters.md` 的差异表）
-- `metrics.json`：`subject` `seed` `epochs_completed` `data` `config` `curve` `augmentation` `best` `last` `mean_test_accuracy` `parameters` `flops` `timing` `memory` `environment`；`best` / `last` 各含 `epoch` `test_accuracy` `test_loss` `kappa` `confusion` `per_class_accuracy`，κ = (准确率 − 1/类别数) / (1 − 1/类别数)，`confusion` 是会话 2 全部 288 试次的 4 × 4 混淆矩阵（行真实、列预测，类别顺序同 `CUE_CLASSES`：左手 / 右手 / 双脚 / 舌），`per_class_accuracy` 是其对角线除以行和；这两项供汇总命令生成诊断附录，训练本身不再重新前向。只在训练跑满本次 `--epochs` 时写出，所以它代表「完整结果」
-- `checkpoint.pt`：中断时的检查点（见下节），只保留最新一份，被 `*.pt` 忽略，训练正常结束时删除
-
-`data` 记录这次训练吃的是什么数据：真实数据写 `source` `subject` 与 `data prepare` 同一份报告（每会话试次数与类别分布、cue 一致率、带通参数、标准化的均值与标准差），玩具张量写 `{"source": "toy"}`，直接调 `run_training` 而未说明时写 `{"source": "unspecified"}`。`augmentation` 记录这次训练用的增强（`method`、段数、每段采样点、每步增强试次数），从 `metrics.json` 就能看出 S&R 是否开着。
-
-`parameters.total` 与论文配置手算值 789572（分类头第一层 624896），相差超过 1% 时，`parameters.notes` 写明原因（通常是用了非论文的模型配置）。`flops.per_window` 由 `torch.utils.flop_counter.FlopCounterMode` 统计，口径写在 `flops.scope`（单个时间窗、batch 1、eval、仅前向），工具写在 `flops.method`，设备写在 `flops.device`——计数器只认实际执行的算子，注意力在 CUDA 上走融合核而 CPU 路径不计，所以同一模型 CUDA 报 62031680、CPU 报 58459520；`memory.max_gpu_bytes` 取 `torch.cuda.max_memory_allocated`，口径写在 `memory.method`。
-
-## 断点继续与批处理
-
-训练每 `--checkpoint-interval` 轮（默认 50）与收到 Ctrl-C / SIGTERM 时把检查点写到 `<output>/<subject>/seed-<seed>/checkpoint.pt`，只保留最新一份（先写 `checkpoint.partial.pt` 再原子替换，杀进程不会留下半份）。检查点含轮次、模型权重、优化器状态、python random / numpy / torch / cuda 四路随机状态、batch 顺序与 S&R 的随机源状态、截至当前的逐轮曲线与累计耗时；含模型权重，被 `.gitignore` 的 `*.pt` 忽略。
-
-中断后同一条命令加 `--resume` 就从最新检查点接着跑。续跑先把 `curve.csv` 截到检查点那一轮再往下写，所以曲线不会有重复或缺失行；batch 顺序、S&R 抽样、dropout 等全部随机性从恢复的状态继续，因此续跑曲线与不间断训练逐位一致（CPU 与 GPU 都已实测，`cudnn.deterministic` 已开）。
-
-续跑会校验检查点记下的受试者、种子与其余训练配置（`epochs`、`checkpoint_interval`、`device` 除外），对不上直接报错而不是静默跑出一份对不上的曲线；`--epochs` 小于检查点轮次同样报错。中断若发生在某一轮**中途**（如 Windows 上的 Ctrl-Break），检查点不会被这一轮中途的权重覆盖，续跑从上一份检查点继续并重算这一轮；跑到 `--epochs` 那一轮后不再理会停止请求，保证完整结果一定写出 `metrics.json`。
-
-```
-uv run eegconformer-repro train --subject S01 --seed 0 --resume
-```
-
-收到中断信号时命令先保存再退出，退出码 130，并打印已保存到第几轮。
-
-批处理按受试者 × 种子逐个调用训练入口，重复执行幂等：`metrics.json` 已跑满本次 `--epochs` 的任务跳过，有检查点的续跑，其余从头开始，所以中断后重跑同一条命令就能恢复进度。真实数据每个受试者只加载一次，多个种子共用。
-
-```
-uv run eegconformer-repro batch --subjects S01 S02 --seeds 0 1 --epochs 2000
-```
-
-`--subjects` 默认全部 9 个受试者，`--seeds` 默认 `0`；`--tiny-model` `--toy-data` `--checkpoint-interval` `--device` `--output` `--data-root` 与 `train` 同义。
-
-## 汇总、对账与判定
-
-```
+uv run eegconformer-repro batch --subjects S01 S02 S03 S04 S05 S06 S07 S08 S09 --seeds 0 1 2 --epochs 2000
 uv run eegconformer-repro summarize
-```
-
-只读取 `<output>/<subject>/seed-<seed>/metrics.json` 与 `curve.csv`，不重新训练，对任意已存在的受试者 × 种子集合都能生成汇总（缺的不补、不报错；没有 `metrics.json` 的种子目录视为未完成而跳过）。论文数字读 `docs/paper/bci-iv-2a-table2.csv`（`--paper-table` 可换文件）的 `Conformer` 行，每行自带 `table` `page` 两列，对照表直接引用它们。产物写在 `<output>/` 下，入库：
-
-- `summary.json`：逐受试者的论文准确率、各种子的最高点 / 最后一轮 / κ / 耗时 / 显存（含来源文件路径），各种子读数的 mean / std / 极差（在 `across_seeds` 下），偏差与是否在容差内，以及判定及其依据（判据阈值、9 受试者平均、容差内人数、缺少的受试者）
-- `summary.md`：判定表、逐受试者「论文 vs 我们」对照表（准确率、偏差、κ、最后一轮，多种子时附 ± 标准差，标准差是总体标准差、分母为种子数；论文只给平均 κ，逐受试者的 κ 列是按同一公式换算的我们的最高点处的值）、种子间差异、耗时与显存
-- `diagnostics.md` 与 `diagnostics/<subject>.png`：只在判定为**未通过**时生成；判定为通过时删除旧的附录，不完整时不改动已有文件
-
-判据按 spec 在最高点读数上计算：9 受试者平均准确率落在 75.5%–81%，且逐受试者与论文偏差不超过 10 个点的至少 7/9 个，两者都满足才「通过」；任一受试者缺结果就是「不完整」而不是「未通过」（补齐后重新运行即可），此时判据的「实际」一栏注明参与计算的受试者人数，对照表不输出「平均」行——部分受试者的均值不与论文的 9 人平均并排。9 个受试者都只有 1 个种子时是「初步判定」，9 个都在且各有 3 个及以上种子时按种子均值给「最终判定」。偏差与平均都以 0.01 个百分点为单位比较，与表格里显示的数字一致（均值先按种子取两位小数再平均，偏差用同一个均值减论文值，所以读者用表里的数字相减不会对不上）。
-
-诊断附录逐受试者给出：逐轮曲线图（测试准确率、训练准确率、训练损失三栏，每种子的读数各一条线，测试准确率栏的虚线是论文该受试者的准确率），以及最高点轮与最后一轮的混淆矩阵和逐类准确率表（每种各一份）。
-
-## 复现报告
-
-```
 uv run eegconformer-repro report
 ```
 
-只读取已落盘的结果，先刷新汇总（`summary.json` `summary.md`），再写出 `docs/reproduction/report.md` 与逐受试者曲线图 `docs/reproduction/figures/<subject>.png`，不重新训练。报告九个章节：判定、从原始 GDF 到最终数字的流程、逐受试者对照与曲线、基准模型画像（参数量分项、FLOPs、耗时、显存）、「2000 轮取最高点」这条评估规则及其对数字的影响、超参来源等级（把 `docs/reproduction/hyperparameters.md` 原样嵌入，避免两处维护）、软件与硬件环境、数字溯源（每个数字对应哪个文件的哪个字段）、重跑命令。
+支持断点续跑（`--resume`），每 50 轮及收到 `Ctrl-C` / `SIGTERM` 时原子保存检查点；`batch` 幂等跳过已完成任务并自动续跑未完成任务。
 
-`--output` `--paper-table` 与 `summarize` 同义，`--report` 换报告路径，`--hyperparameters` 换来源等级表。报告里的数字全部从结果文件读出，不手工录入；重跑训练后重跑这个命令即可刷新。
+---
 
-## 目录
+## 改进基座与评估协议
 
-- `src/eegconformer_repro/`：包与命令行入口
-- `tests/`：pytest
-- `docs/paper/`：从论文里录入的表格与图上的数字
-- `docs/reproduction/`：复现依据与产出：超参来源等级表、复现报告 `report.md` 与逐受试者曲线 `figures/`
-- `results/`：每次训练的逐轮曲线与指标，入库；其中的 `checkpoint.pt` 被 git 忽略。`summarize` 的产物 `summary.json` `summary.md` 与未通过时的 `diagnostics.md` `diagnostics/` 也在这里
-- `data/`：BCI IV-2a 原始 GDF 与官方标签，已被 git 忽略
+所有变体在 `src/eegconformer_repro/variants/` 下注册，共享同一套冻结基准臂（`results/S01..S09`）与配对比较命令：
+
+```bash
+uv run eegconformer-repro compare --variant results/<slug> --stage full
+```
+
+- **冻结面**：数据与预处理、评估协议、训练轮数（2000）、随机种子（0 / 1 / 2）、读数定义与评估集统计量在启动时自动校验，防止静默漂移（见 `docs/adr/0001-frozen-baseline-and-fresh-readings.md`）。
+- **分阶段评估**：`Pilot`（3 受试者 × 种子 0，验工程与崩盘线）→ `半全量`（9 受试者 × 种子 0，初筛）→ `全量`（9 受试者 × 3 种子 = 27 次配对比较）。
+- **判定阈值**（见 `docs/adr/0002-judgement-thresholds.md` 与 `docs/adr/0007-gate-timing-and-ledger-alignment.md`）：
+  - **更准**：全量主读数配对均值 ≥ +0.75 个百分点，且三个次读数（末轮、逐轮平均、平台读数）均未超过单侧反转容差（`0.6 × 合并 SD`）。
+  - **更轻**：参数量或单窗 FLOPs 降幅 ≥ 20%，主读数通过非劣检验（单侧 *t* 检验拒绝 H₀: mean(d) ≤ −0.75，*p* < 0.05），且次读数无反转。
+  - **更省**：独占窗口下锚点归一化耗时节省 ≥ 10%，且通过非劣检验与次读数反转检查。
+  - **环境极限**：训练显存峰值 ≤ 3 GB（扣除锚点模型），独占窗口下单次训练时长 ≤ 2820 s。
+- **独占计时口径**：`train` 与 `batch` 提供 `--exclusive-timing` 开关，用于声明本次运行在独占 GPU 窗口进行（记录 `gpu_slots = 1, exclusive_window = true`）。
+
+---
+
+## 尝试过的方向
+
+共完结 14 个方向：2 个判为**改进**、3 个全量**负结果**、9 个在立项前 / Pilot / 半全量阶段**弃用**。完整 14 方向总表与详细分析见 [docs/improvements/README.md](docs/improvements/README.md)。
+
+| 方向 | 目标 | 改动 | 结论 | 关键读数 |
+| --- | --- | --- | --- | --- |
+| [layer-cut-1](docs/improvements/layer-cut-1.md) | 更轻 | `num_layers` 6 → 1 | **改进** | FLOPs −23.68%，参数 −12.49%，主读数 +0.31 点（*p* = 0.0218） |
+| [filter-time-17](docs/improvements/filter-time-17.md) | 更轻 | `filter_time_length` 25 → 17 | **改进** | FLOPs −21.77%，主读数 +0.04 点（*p* = 0.0297） |
+| [erase-augment](docs/improvements/erase-augment.md) | 更准 | S&R 后随机时窗擦除（333 采样点） | 负结果 | 主读数 +0.71 点（未达 +0.75 阈值） |
+| [trend-head](docs/improvements/trend-head.md) | 更轻 | DTTA 聚合 + 40→256→32 MLP 分类头 | 负结果 | 参数 −77.81%，主读数 −1.74 点（非劣未过，*p* = 0.8900） |
+| [pool-stride-75](docs/improvements/pool-stride-75.md) | 更轻 | `pool_time_stride` 15 → 75（13 词元） | 负结果 | FLOPs −25.16%，主读数 −1.23 点（非劣未过，*p* = 0.9451） |
+
+> 注：`layer-cut-1` 的全量读数来自较早的基座版本，与当前 `main` 基座的差异仅在计时与对比记账逻辑，不影响模型、数据、准确率与参数量。
+
+---
+
+## 基准测试信息
+
+详细逐受试者对照与曲线见 [docs/reproduction/report.md](docs/reproduction/report.md) 与 [results/summary.md](results/summary.md)。
+
+- **复现成绩**（9 受试者 × 3 种子）：平均最高点测试准确率 **78.64%**（论文 78.66%，差 −0.02 点），平均 Kappa **0.7152**（论文 0.7155），9/9 受试者与论文偏差均在 10 个百分点以内；平均最后一轮准确率 **68.81%**。
+- **评估规则说明**：原论文与作者代码在固定 2000 轮训练中每轮评估会话 2 并取**最高点**作为主读数。该规则会引入约 10 个百分点的峰值-末轮落差，因此本项目在配对比较中同时追踪最高点（主读数）与末轮、逐轮平均、平台读数三个次读数。
+- **基准模型画像**：
+  - 参数量：**789,572**（分类头第一层 624,896）
+  - 单时间窗 FLOPs（batch 1、eval、仅前向）：CUDA **62,031,680** / CPU **58,459,520**
+  - 训练显存峰值：约 **267.6 MiB**
+  - 单次 2000 轮训练平均耗时：**563.60 s**（27 次均值）
+- **软件环境**：Python 3.11、PyTorch 2.11.0+cu126、braindecode 2.1.0、MNE 1.13.2。
+
+---
+
+## 参考文献
+
+1. Song, Y., Zheng, Q., Liu, B., & Gao, X. (2023). EEG Conformer: Convolutional Transformer for EEG Decoding and Visualization. *IEEE Transactions on Neural Systems and Rehabilitation Engineering*, 31, 710–719. (`10.1109/tnsre.2022.3230250`)
+2. Brunner, C., Leeb, R., Müller-Putz, G., Schlögl, A., & Pfurtscheller, G. (2008). BCI Competition 2008 – Graz data set A. *Institute for Knowledge Discovery, Graz University of Technology*.
+3. Lawhern, V. J., et al. (2018). EEGNet: A Compact Convolutional Network for EEG-based Brain-Computer Interfaces. *Journal of Neural Engineering*, 15(5), 056013. (`10.1088/1741-2560/15/5/056013`)
+4. Chen, X., et al. (2023). Toward Reliable Signals Decoding for EEG: A Benchmark Study to EEGNeX. *Biomedical Signal Processing and Control*. (`10.1016/j.bspc.2023.105651`)
+5. Wang, J., et al. (2023). IFNet: An Interactive Frequency Convolutional Neural Network for Enhancing Motor Imagery Decoding. *IEEE Transactions on Neural Systems and Rehabilitation Engineering*. (`10.1109/tnsre.2023.3257319`)
+6. Han, C., et al. (2024/2025). EDPNet: An Efficient Dual Prototype Network for Motor Imagery EEG Decoding (*arXiv:2407.03177*) / A Spatial-Spectral and Temporal Dual Prototype Network for Motor Imagery Brain-Computer Interface. *Knowledge-Based Systems*. (`10.1016/j.knosys.2025.113315`)
+7. DBConformer: Dual-Branch Convolutional Transformer for EEG Decoding. *IEEE Journal of Biomedical and Health Informatics* (2025). (`10.1109/jbhi.2025.3622725`)
+8. A Lightweight Physiology-Inspired Neural Dynamics Framework for Motor Imagery EEG Decoding. *Neurocomputing* (2026/2027). (`10.1016/j.neucom.2026.135627`)
+
+---
+
+## License
+
+[MIT](LICENSE)

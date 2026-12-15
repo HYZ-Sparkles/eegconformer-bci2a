@@ -12,6 +12,8 @@
 | --- | --- | --- | --- | --- |
 | `TrainingConfig.subject` | S01–S09 | 自定 | CLI `--subject` | 论文 §IV-A p.713 的 9 个受试者；作者代码用下标 `nsub` 循环 1–9 |
 | `TrainingConfig.seed` | 无默认值，由 CLI 必填 | 自定 | CLI `--seed` | 论文未写；作者代码 `main()` 用 `np.random.randint(2021)` 为每个受试者随机取种子，不可复算，故改为显式传入并写入结果 |
+| `TrainingConfig.variant` | baseline | 自定 | CLI `--variant` | 变体 slug；复现阶段恒为 `baseline`，改进阶段由方向声明（spec §6.3） |
+| `TrainingConfig.config_name` | default | 自定 | CLI `--config` | 变体的预登记配置名；每个方向恰好 1 个（spec §4.3 规则 4） |
 | `TrainingConfig.epochs` | 2000 | 论文 | §IV-E p.714「train ... for 2000 epochs」 | 作者代码 `ExP.__init__` 的 `n_epochs = 2000` 一致 |
 | `TrainingConfig.batch_size` | 72 | 作者代码 | `ExP.__init__` 的 `self.batch_size = 72` | 论文没写 batch 大小；§IV-B p.713 只说增强数据「of the same size as the batch」 |
 | `TrainingConfig.learning_rate` | 2e-4 | 论文 | §IV-C p.714「learning rate ... of 0.0002」 | 作者代码 `self.lr = 0.0002` 一致 |
@@ -67,7 +69,7 @@
 | 数值精度 | float32，不混合精度 | 作者代码 | `ExP.__init__` 的 `self.Tensor = torch.cuda.FloatTensor` | 预处理在 float64 下完成，喂给模型的张量转 float32 |
 | 数据并行 | 单卡直接前向 | 作者代码 | `nn.DataParallel(self.model, device_ids=[0])` | 单卡下 `DataParallel` 只是包装，结果与直接前向相同 |
 | 随机性与确定性 | python random、numpy、torch、cuda 四路按种子设置；`cudnn.benchmark = False`、`cudnn.deterministic = True` | 作者代码 | `conformer.py` 模块顶部的 `cudnn` 两行，`main()` 里的四路种子 | 实测：开启后同种子两次 GPU 训练的 20 轮曲线逐位一致；不开启时第 8 轮起就分叉（见下方 spec 更正） |
-| 断点继续 | 每 `checkpoint_interval` 轮与收到 SIGINT / SIGTERM 时保存检查点，只保留最新一份；训练完成时删除检查点；`--resume` 从最新检查点恢复 | 自定 | spec「断点继续」与「接口」的两种模式 | 作者代码没有检查点。检查点含模型权重、优化器状态、python / numpy / torch / cuda 四路随机状态、batch 顺序与 S&R 的随机源状态、截至当前的逐轮曲线与累计耗时；恢复后 CPU 上续跑曲线与不间断训练逐位一致 |
+| 断点继续 | 每 `checkpoint_interval` 轮与收到 SIGINT / SIGTERM 时保存检查点，只保留最新一份；训练完成时删除检查点；`--resume` 从最新检查点恢复 | 自定 | spec「断点继续」与「接口」的两种模式 | 作者代码没有检查点。检查点含模型权重、优化器状态、调度器状态（变体声明 `scheduler` 钩子时）、python / numpy / torch / cuda 四路随机状态、batch 顺序与 S&R 的随机源状态、截至当前的逐轮曲线与累计耗时；恢复后 CPU 上续跑曲线与不间断训练逐位一致 |
 | 批处理调度 | 按受试者 × 种子逐个执行：`metrics.json` 显示已跑满本次轮数则跳过，有检查点则续跑，否则从头开始 | 自定 | spec「接口」的批处理入口 | 重复执行幂等，中断后一条命令恢复进度；中断时命令以 130 退出 |
 
 ## 论文与作者代码的差异

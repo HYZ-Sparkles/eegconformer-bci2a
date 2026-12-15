@@ -1,0 +1,311 @@
+{
+  "dataset": "BCI IV-2a",
+  "protocol": "受试者内跨会话（会话 1 训练，会话 2 测试；9 位受试者 × 3 次随机种子）",
+  "palette": {
+    "ink": "#232B35",
+    "slate": "#526070",
+    "grid": "#D8E0EA",
+    "bg_white": "#FFFFFF",
+    "baseline_main": "#C49B45",
+    "baseline_light": "#F5E5BE",
+    "baseline_bg": "#FDF9EE",
+    "attn_main": "#5B8242",
+    "attn_mid": "#8AB06D",
+    "attn_light": "#DCEAD0",
+    "attn_bg": "#F3F7EE",
+    "conv_main": "#466CA3",
+    "conv_mid": "#7A9ED0",
+    "conv_light": "#C5D6EE",
+    "conv_bg": "#F0F5FB",
+    "conv_orange": "#C97B3A",
+    "alert_red": "#B85343",
+    "alert_soft": "#F4DFDA",
+    "neg_bar": "#D4958A"
+  },
+  "thresholds": {
+    "lighter_min_reduction_percent": 20.0,
+    "non_inferiority_margin_percent_points": 0.75,
+    "significance_alpha": 0.05
+  },
+  "baseline": {
+    "name": "EEG-Conformer 基准模型",
+    "paper_mean_accuracy_percent": 78.66,
+    "reproduced_mean_accuracy_percent": 78.64,
+    "reproduced_kappa": 0.7152,
+    "parameters": 789572,
+    "flops": 62031680,
+    "mean_gpu_mib": 267.6,
+    "mean_train_seconds": 563.6,
+    "subjects": [
+      {
+        "subject": "S01",
+        "paper_accuracy_percent": 88.19,
+        "mean_best_accuracy_percent": 89.7,
+        "std_best_accuracy_percent": 0.65
+      },
+      {
+        "subject": "S02",
+        "paper_accuracy_percent": 61.46,
+        "mean_best_accuracy_percent": 60.42,
+        "std_best_accuracy_percent": 0.75
+      },
+      {
+        "subject": "S03",
+        "paper_accuracy_percent": 93.4,
+        "mean_best_accuracy_percent": 93.52,
+        "std_best_accuracy_percent": 0.33
+      },
+      {
+        "subject": "S04",
+        "paper_accuracy_percent": 78.13,
+        "mean_best_accuracy_percent": 79.98,
+        "std_best_accuracy_percent": 1.0
+      },
+      {
+        "subject": "S05",
+        "paper_accuracy_percent": 52.08,
+        "mean_best_accuracy_percent": 53.13,
+        "std_best_accuracy_percent": 1.24
+      },
+      {
+        "subject": "S06",
+        "paper_accuracy_percent": 65.28,
+        "mean_best_accuracy_percent": 62.96,
+        "std_best_accuracy_percent": 1.71
+      },
+      {
+        "subject": "S07",
+        "paper_accuracy_percent": 92.36,
+        "mean_best_accuracy_percent": 92.48,
+        "std_best_accuracy_percent": 0.33
+      },
+      {
+        "subject": "S08",
+        "paper_accuracy_percent": 88.19,
+        "mean_best_accuracy_percent": 87.04,
+        "std_best_accuracy_percent": 0.33
+      },
+      {
+        "subject": "S09",
+        "paper_accuracy_percent": 88.89,
+        "mean_best_accuracy_percent": 88.54,
+        "std_best_accuracy_percent": 0.29
+      }
+    ]
+  },
+  "variants": [
+    {
+      "slug": "layer-cut-1",
+      "title": "减少自注意力层数（6层 → 1层）",
+      "module_tag": "Self-Attention 模块",
+      "color_family": "attn",
+      "verdict_type": "improvement",
+      "verdict_cn": "成功改进（更轻）",
+      "claim_label": "更轻",
+      "mechanism": "自注意力段占基准计算量 28.4%，削减 5 层直接释放近四分之一计算量与 12.49% 参数，同时大幅降低显存与单轮耗时",
+      "receptive_field": null,
+      "parameters": 690972,
+      "parameters_reduction_percent": 12.49,
+      "flops": 47342880,
+      "flops_reduction_percent": 23.68,
+      "max_gpu_mib": 158.8,
+      "gpu_reduction_percent": 40.7,
+      "timing_anchor_speedup_percent": 44.87,
+      "exclusive_max_seconds": 357.0,
+      "best_mean_d": 0.31,
+      "best_sd": 1.33,
+      "non_inferiority_p": 0.0218,
+      "non_inferiority_passed": true,
+      "subjects": [
+        {
+          "subject": "S01",
+          "d_best": 0.23
+        },
+        {
+          "subject": "S02",
+          "d_best": 2.66
+        },
+        {
+          "subject": "S03",
+          "d_best": 0.0
+        },
+        {
+          "subject": "S04",
+          "d_best": 1.97
+        },
+        {
+          "subject": "S05",
+          "d_best": -1.62
+        },
+        {
+          "subject": "S06",
+          "d_best": 0.12
+        },
+        {
+          "subject": "S07",
+          "d_best": 0.46
+        },
+        {
+          "subject": "S08",
+          "d_best": 0.0
+        },
+        {
+          "subject": "S09",
+          "d_best": -1.04
+        }
+      ],
+      "readings": [
+        {
+          "key": "best",
+          "label": "最高点",
+          "mean_d": 0.31,
+          "sd": 1.33,
+          "pooled_sd": 1.07,
+          "lower_bound": -0.75,
+          "tolerance": 0.64,
+          "reversed": false
+        },
+        {
+          "key": "last",
+          "label": "末轮",
+          "mean_d": 0.37,
+          "sd": 3.48,
+          "pooled_sd": 5.89,
+          "lower_bound": -3.53,
+          "tolerance": 3.53,
+          "reversed": false
+        },
+        {
+          "key": "mean",
+          "label": "逐轮平均",
+          "mean_d": 0.96,
+          "sd": 1.16,
+          "pooled_sd": 1.43,
+          "lower_bound": -0.86,
+          "tolerance": 0.86,
+          "reversed": false
+        },
+        {
+          "key": "plateau",
+          "label": "平台读数",
+          "mean_d": 0.75,
+          "sd": 1.31,
+          "pooled_sd": 1.51,
+          "lower_bound": -0.91,
+          "tolerance": 0.91,
+          "reversed": false
+        }
+      ]
+    },
+    {
+      "slug": "filter-time-17",
+      "title": "缩短时域卷积核（25 → 17）",
+      "module_tag": "Convolution 模块",
+      "color_family": "conv",
+      "verdict_type": "improvement",
+      "verdict_cn": "成功改进（更轻）",
+      "claim_label": "更轻",
+      "mechanism": "时域卷积模块占基准计算量 69.5%；核长由 25 缩至 17 降低整模型 21.77% 计算量，而叠加 300 ms 池化窗后的总时间感受野仅微缩 8%（100 → 92 采样点）",
+      "receptive_field": {
+        "baseline_samples": 100,
+        "variant_samples": 92,
+        "reduction_percent": 8.0,
+        "kernel_baseline": 25,
+        "kernel_variant": 17,
+        "kernel_reduction_percent": 32.0
+      },
+      "parameters": 789252,
+      "parameters_reduction_percent": 0.04,
+      "flops": 48528960,
+      "flops_reduction_percent": 21.77,
+      "max_gpu_mib": 280.9,
+      "gpu_reduction_percent": -5.0,
+      "timing_anchor_speedup_percent": 1.71,
+      "exclusive_max_seconds": 1141.4,
+      "best_mean_d": 0.04,
+      "best_sd": 1.08,
+      "non_inferiority_p": 0.0297,
+      "non_inferiority_passed": true,
+      "subjects": [
+        {
+          "subject": "S01",
+          "d_best": -0.69
+        },
+        {
+          "subject": "S02",
+          "d_best": 0.58
+        },
+        {
+          "subject": "S03",
+          "d_best": -2.08
+        },
+        {
+          "subject": "S04",
+          "d_best": 1.39
+        },
+        {
+          "subject": "S05",
+          "d_best": 1.27
+        },
+        {
+          "subject": "S06",
+          "d_best": -0.46
+        },
+        {
+          "subject": "S07",
+          "d_best": 0.46
+        },
+        {
+          "subject": "S08",
+          "d_best": 0.23
+        },
+        {
+          "subject": "S09",
+          "d_best": -0.35
+        }
+      ],
+      "readings": [
+        {
+          "key": "best",
+          "label": "最高点",
+          "mean_d": 0.04,
+          "sd": 1.08,
+          "pooled_sd": 1.07,
+          "lower_bound": -0.75,
+          "tolerance": 0.64,
+          "reversed": false
+        },
+        {
+          "key": "last",
+          "label": "末轮",
+          "mean_d": -0.51,
+          "sd": 2.15,
+          "pooled_sd": 5.89,
+          "lower_bound": -3.53,
+          "tolerance": 3.53,
+          "reversed": false
+        },
+        {
+          "key": "mean",
+          "label": "逐轮平均",
+          "mean_d": -0.66,
+          "sd": 1.78,
+          "pooled_sd": 1.43,
+          "lower_bound": -0.86,
+          "tolerance": 0.86,
+          "reversed": false
+        },
+        {
+          "key": "plateau",
+          "label": "平台读数",
+          "mean_d": -0.81,
+          "sd": 1.93,
+          "pooled_sd": 1.51,
+          "lower_bound": -0.91,
+          "tolerance": 0.91,
+          "reversed": false
+        }
+      ]
+    }
+  ]
+}

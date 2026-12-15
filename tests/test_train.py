@@ -209,3 +209,62 @@ def test_train_command_runs_training_and_reports_best(tmp_path):
     assert metrics["data"]["source"] == "toy"
     assert "S01" in output.getvalue()
     assert "seed 0" in output.getvalue()
+
+
+def test_exclusive_timing_records_exclusive_window_and_compare_recognizes_it(tmp_path):
+    from eegconformer_repro.compare import Measured, _sampling
+    from eegconformer_repro.train import METRICS_FILE
+
+    config = TrainingConfig(
+        subject="S01",
+        seed=0,
+        epochs=1,
+        device="cpu",
+        model=tiny_model_config(ModelConfig()),
+    )
+    windows = toy_windows(config.model, config.seed)
+
+    default_dir = tmp_path / "default"
+    run_training(config, windows, default_dir)
+    default_metrics = json.loads((default_dir / METRICS_FILE).read_text(encoding="utf-8"))
+    assert default_metrics["timing"]["gpu_slots"] is None
+    assert default_metrics["timing"]["exclusive_window"] is None
+
+    exclusive_dir = tmp_path / "exclusive"
+    run_training(config, windows, exclusive_dir, exclusive_timing=True)
+    exclusive_metrics = json.loads((exclusive_dir / METRICS_FILE).read_text(encoding="utf-8"))
+    assert exclusive_metrics["timing"]["gpu_slots"] == 1
+    assert exclusive_metrics["timing"]["exclusive_window"] is True
+
+    measured = Measured(
+        parameters=None,
+        flops=None,
+        gpu_bytes=None,
+        total_seconds=10.0,
+        epochs=1,
+        gpu_slots=exclusive_metrics["timing"]["gpu_slots"],
+        exclusive_window=exclusive_metrics["timing"]["exclusive_window"],
+        ledger=None,
+        spec_version=None,
+        spec_commit=None,
+        epoch_seconds=(),
+        anchor_epochs=(),
+        anchor_seconds=(),
+        anchor_total_seconds=None,
+        anchor_config=None,
+    )
+    assert _sampling(measured) == "exclusive_window"
+
+
+def test_cli_parses_exclusive_timing_flag():
+    from eegconformer_repro.cli import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["train", "--subject", "S01", "--seed", "0"]).exclusive_timing is False
+    assert (
+        parser.parse_args(
+            ["train", "--subject", "S01", "--seed", "0", "--exclusive-timing"]
+        ).exclusive_timing
+        is True
+    )
+    assert parser.parse_args(["batch", "--exclusive-timing"]).exclusive_timing is True

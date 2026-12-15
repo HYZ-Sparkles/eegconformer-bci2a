@@ -288,15 +288,48 @@ def test_train_command_points_at_guidance_when_data_is_missing(tmp_path):
             "0",
             "--epochs",
             "1",
+            "--tiny-model",
             "--data-root",
             str(tmp_path),
             "--output",
-            str(tmp_path / "results"),
+            str(tmp_path / "out"),
         ],
         output,
     )
     assert exit_code == 1
     assert "true_labels.zip" in output.getvalue()
+
+
+def test_train_command_points_at_guidance_when_strict_data_is_missing(tmp_path, monkeypatch):
+    import io
+
+    from eegconformer_repro import cli
+
+    monkeypatch.setattr(cli, "repo_root", lambda: tmp_path)
+    output = io.StringIO()
+    exit_code = cli.main(
+        [
+            "train",
+            "--subject",
+            "S01",
+            "--seed",
+            "0",
+            "--device",
+            "cuda",
+            "--data-root",
+            str(tmp_path / "data"),
+            "--output",
+            str(tmp_path / "results"),
+        ],
+        output,
+    )
+
+    assert exit_code == 1
+    text = output.getvalue()
+    assert "data.sha256" not in text
+    assert "缺 36 / 36 个文件" in text
+    assert "true_labels.zip" in text
+    assert not (tmp_path / "results").exists()
 
 
 def test_train_command_rejects_unknown_subject(tmp_path):

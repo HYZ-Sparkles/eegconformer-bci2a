@@ -1,6 +1,10 @@
 import io
+import os
 import re
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import eegconformer_repro
 from eegconformer_repro.cli import build_parser, main
@@ -48,3 +52,17 @@ def test_format_environment_with_gpus():
         "braindecode 2.1.0",
         "mne 1.30.0",
     ]
+
+
+def test_module_entry_runs_the_same_cli(tmp_path):
+    finished = subprocess.run(
+        [sys.executable, "-m", "eegconformer_repro", "env"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
+    )
+
+    assert finished.returncode == 0
+    assert finished.stdout.splitlines()[0].startswith("python ")

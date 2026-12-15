@@ -4,8 +4,9 @@ import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TextIO, cast
+from typing import NoReturn, TextIO, cast
 
+from eegconformer_repro import frozen
 from eegconformer_repro.bciciv2a import (
     MISSING_DATA_GUIDANCE,
     N_TRIALS,
@@ -17,30 +18,67 @@ from eegconformer_repro.bciciv2a import (
     load_windows,
 )
 from eegconformer_repro.config import TrainingConfig
+from eegconformer_repro.compare import (
+    COMPARE_MARKDOWN,
+    STAGES,
+    CompareError,
+    build_comparison,
+    claim_for,
+    write_comparison,
+)
 from eegconformer_repro.data import Windows, toy_windows
 from eegconformer_repro.environment import current_environment, format_environment
 from eegconformer_repro.paper import TABLE2_FILE, read_reference
 from eegconformer_repro.report import FIGURES_DIR, HYPERPARAMETERS_FILE, write_report
+from eegconformer_repro.spec import repo_root
 from eegconformer_repro.summary import STAGE_LABELS, VERDICT_LABELS, criteria, write_summary
 from eegconformer_repro.train import (
     COMPLETED,
+    DEFAULT_ANCHOR_INTERVAL,
     INTERRUPTED,
     RESUMABLE,
     StopSignal,
     TrainingReport,
+    anchor_interval_error,
     run_training,
     tiny_model_config,
     training_status,
 )
+from eegconformer_repro.variants import (
+    CLAIMS,
+    Variant,
+    VariantError,
+    resolve_variant,
+)
 
 DEFAULT_DATA_ROOT = Path("data")
+RESULTS_DIRECTORY = "results"
 DEFAULT_REPORT = Path("docs") / "reproduction" / "report.md"
 DEFAULT_HYPERPARAMETERS = Path("docs") / "reproduction" / HYPERPARAMETERS_FILE
 INTERRUPTED_EXIT_CODE = 130
 
 
+class UsageError(Exception):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise UsageError(message)
+
+
+def _anchor_interval(text: str) -> int:
+    try:
+        interval = int(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"锚点间隔必须是整数，当前是 {text}") from error
+    if interval < 0:
+        raise argparse.ArgumentTypeError(anchor_interval_error(interval))
+    return interval
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="eegconformer-repro")
+    parser = Parser(prog="eegconformer-repro")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     env = subparsers.add_parser("env", help="打印 Python、torch、CUDA、braindecode、mne 的版本")
@@ -91,6 +129,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--paper-table", type=Path, default=TABLE2_FILE, help="论文 Table II 的录入文件"
     )
     report.set_defaults(run=run_report)
+
+    compare = subparsers.add_parser(
+        "compare", help="从基准臂与变体臂的曲线现算四读数、配对差与判定"
+    )
+    compare.add_argument(
+        "--baseline", type=Path, default=Path(RESULTS_DIRECTORY), help="基准臂结果根目录"
+    )
+    compare.add_argument("--variant", type=Path, required=True, help="变体臂结果根目录")
+    compare.add_argument("--stage", choices=STAGES, required=True, help="pilot / semi / full")
+    compare.add_argument(
+        "--claim",
+        choices=CLAIMS,
+        default=None,
+        help=(
+            "改进类型：accurate（更准）/ lighter（更轻）/ cheaper（更省）；"
+            "省略时取变体 CLAIM 声明的值"
+        ),
+    )
+    compare.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help=f"{COMPARE_MARKDOWN} 输出路径，同时写同名 .json",
+    )
+    compare.set_defaults(run=run_compare)
     return parser
 
 
@@ -106,10 +169,31 @@ def _add_training_arguments(parser: argparse.ArgumentParser) -> None:
         help="每隔多少轮保存一次检查点",
     )
     parser.add_argument("--device", default="auto", help="auto / cpu / cuda")
+    parser.add_argument("--variant", default="baseline", help="变体 slug，默认 baseline")
+    parser.add_argument(
+        "--config", dest="config_name", default=None, help="预登记配置名；变体只有 1 个时可省"
+    )
     parser.add_argument("--output", type=Path, default=Path("results"), help="结果根目录")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="数据根目录")
     parser.add_argument("--tiny-model", action="store_true", help="换成极小模型，仅用于快速验证")
     parser.add_argument("--toy-data", action="store_true", help="用玩具张量代替 BCI IV-2a 时间窗")
+    parser.add_argument(
+        "--exclusive-timing",
+        action="store_true",
+        help="声明本次训练在独占 GPU 窗口运行，记录 gpu_slots=1 与 exclusive_window=true",
+    )
+    parser.add_argument(
+        "--stage",
+        choices=tuple(frozen.STAGE_SEEDS),
+        default="full",
+        help="pilot / semi / full；决定受试者与种子的允许集合",
+    )
+    parser.add_argument(
+        "--anchor-interval",
+        type=_anchor_interval,
+        default=DEFAULT_ANCHOR_INTERVAL,
+        help="每隔多少轮插一个冻结基准锚点轮，0 = 关闭锚点",
+    )
 
 
 def run_env(args: argparse.Namespace, stream: TextIO) -> int:
@@ -162,7 +246,19 @@ def run_train(args: argparse.Namespace, stream: TextIO) -> int:
     if args.subject not in SUBJECTS:
         stream.write(f"未知受试者 {args.subject}，可选：{', '.join(SUBJECTS)}\n")
         return 1
-    config = _training_config(args, args.subject, args.seed)
+    variant = _prepare(args, stream)
+    if variant is None:
+        return 1
+    config = _training_config(args, variant, args.subject, args.seed, stream)
+    if config is None:
+        return 1
+    mode = _frozen_mode(args)
+    if not _verify_frozen(config, mode, args.stage, stream):
+        return 1
+    if not _verify_output(args, mode, stream):
+        return 1
+    if not _verify_probe(config, variant, stream):
+        return 1
     with StopSignal() as stop:
         return _run_task(
             args,
@@ -172,6 +268,9 @@ def run_train(args: argparse.Namespace, stream: TextIO) -> int:
             stop,
             resume=args.resume,
             skip_completed=args.resume,
+            variant=variant,
+            mode=mode,
+            digests=DatasetDigests(),
         )
 
 
@@ -180,13 +279,35 @@ def run_batch(args: argparse.Namespace, stream: TextIO) -> int:
     if unknown:
         stream.write(f"未知受试者 {', '.join(unknown)}，可选：{', '.join(SUBJECTS)}\n")
         return 1
+    variant = _prepare(args, stream)
+    if variant is None:
+        return 1
+    mode = _frozen_mode(args)
+    if not _verify_output(args, mode, stream):
+        return 1
     prepared: dict[str, tuple[Windows, dict]] = {}
+    digests = DatasetDigests()
     with StopSignal() as stop:
         for subject in args.subjects:
             for seed in args.seeds:
-                config = _training_config(args, subject, seed)
+                config = _training_config(args, variant, subject, seed, stream)
+                if config is None:
+                    return 1
+                if not _verify_frozen(config, mode, args.stage, stream):
+                    return 1
+                if not _verify_probe(config, variant, stream):
+                    return 1
                 code = _run_task(
-                    args, config, prepared, stream, stop, resume=True, skip_completed=True
+                    args,
+                    config,
+                    prepared,
+                    stream,
+                    stop,
+                    resume=True,
+                    skip_completed=True,
+                    variant=variant,
+                    mode=mode,
+                    digests=digests,
                 )
                 if code != 0:
                     return code
@@ -218,6 +339,33 @@ def run_summarize(args: argparse.Namespace, stream: TextIO) -> int:
     return 0
 
 
+def run_compare(args: argparse.Namespace, stream: TextIO) -> int:
+    try:
+        claim = claim_for(args.variant, args.claim)
+        comparison = build_comparison(args.baseline, args.variant, args.stage, claim)
+    except (CompareError, VariantError) as error:
+        stream.write(f"{error}\n")
+        return 1
+    stream.write(comparison.markdown)
+    if args.out is not None:
+        markdown_path, document_path = write_comparison(comparison, args.out)
+        stream.write(f"\n{markdown_path} 与 {document_path} 已写出\n")
+    return 0
+
+
+class DatasetDigests:
+    def __init__(self) -> None:
+        self._values: dict[tuple[str, str], str | None] = {}
+
+    def sha256(self, data_root: Path, mode: frozen.Mode) -> str | None:
+        key = (str(Path(data_root).resolve()), mode)
+        if key not in self._values:
+            self._values[key] = (
+                None if mode == frozen.RELAXED else frozen.verified_dataset_digest(data_root)
+            )
+        return self._values[key]
+
+
 def _run_task(
     args: argparse.Namespace,
     config: TrainingConfig,
@@ -226,12 +374,22 @@ def _run_task(
     stop: StopSignal,
     resume: bool,
     skip_completed: bool,
+    variant: Variant,
+    mode: frozen.Mode,
+    digests: DatasetDigests,
 ) -> int:
     output_dir = args.output / config.subject / f"seed-{config.seed}"
     status = training_status(output_dir, config)
     if skip_completed and status == COMPLETED:
         stream.write(f"{config.subject} seed {config.seed}：跳过（已有 {config.epochs} 轮完整结果）\n")
         return 0
+    if mode == frozen.STRICT and not _refuse_missing_data(args, stream):
+        return 1
+    try:
+        dataset_sha256 = digests.sha256(args.data_root, mode)
+    except frozen.FrozenSurfaceError as error:
+        stream.write(f"{error}\n")
+        return 1
     loaded = _windows(args, config, prepared, stream)
     if loaded is None:
         return 1
@@ -245,6 +403,10 @@ def _run_task(
         provenance,
         resume=resumed,
         should_stop=stop.after_epoch,
+        variant=variant,
+        dataset_sha256=dataset_sha256,
+        exclusive_timing=args.exclusive_timing and not args.toy_data,
+        anchor_interval=args.anchor_interval,
     )
     if report.status == INTERRUPTED:
         stream.write(f"{config.subject} seed {config.seed}：中断，{_checkpoint_note(report)}\n")
@@ -253,18 +415,140 @@ def _run_task(
     return 0
 
 
-def _training_config(args: argparse.Namespace, subject: str, seed: int) -> TrainingConfig:
+def _training_config(
+    args: argparse.Namespace,
+    variant: Variant,
+    subject: str,
+    seed: int,
+    stream: TextIO,
+) -> TrainingConfig | None:
+    try:
+        config_name = variant.resolve_config_name(args.config_name)
+    except VariantError as error:
+        stream.write(f"{error}\n")
+        return None
     config = TrainingConfig(
         subject=subject,
         seed=seed,
+        variant=variant.name,
+        config_name=config_name,
         epochs=args.epochs,
         batch_size=args.batch_size,
         checkpoint_interval=args.checkpoint_interval,
         device=args.device,
     )
+    config = variant.apply(config)
     if args.tiny_model:
         config = replace(config, model=tiny_model_config(config.model))
     return config
+
+
+def _prepare(args: argparse.Namespace, stream: TextIO) -> Variant | None:
+    variant = _variant(args, stream)
+    if variant is None:
+        return None
+    if not _output_matches_variant(args.output, variant.name):
+        stream.write(_output_mismatch(args.output, variant.name) + "\n")
+        return None
+    return variant
+
+
+def _variant(args: argparse.Namespace, stream: TextIO) -> Variant | None:
+    try:
+        return resolve_variant(args.variant)
+    except VariantError as error:
+        stream.write(f"{error}\n")
+        return None
+
+
+def _output_matches_variant(output: Path, variant: str) -> bool:
+    parts = output.resolve().parts
+    if RESULTS_DIRECTORY not in parts:
+        return True
+    last = max(position for position, part in enumerate(parts) if part == RESULTS_DIRECTORY)
+    tail = parts[last + 1 :]
+    if variant == "baseline":
+        return not tail
+    return tail == (variant,)
+
+
+def _output_mismatch(output: Path, variant: str) -> str:
+    expected = (
+        RESULTS_DIRECTORY if variant == "baseline" else f"{RESULTS_DIRECTORY}/{variant}"
+    )
+    return (
+        f"--output {output} 与 --variant {variant} 不匹配："
+        f"落在 {RESULTS_DIRECTORY}/ 下时必须正好是 {expected}，否则会覆盖冻结基准臂"
+    )
+
+
+def _frozen_mode(args: argparse.Namespace) -> frozen.Mode:
+    if args.toy_data or args.tiny_model:
+        return frozen.RELAXED
+    return frozen.STRICT
+
+
+def _verify_frozen(
+    config: TrainingConfig, mode: frozen.Mode, stage: frozen.Stage, stream: TextIO
+) -> bool:
+    try:
+        frozen.verify(config, mode, stage)
+    except frozen.FrozenSurfaceError as error:
+        stream.write(f"{error}\n")
+        return False
+    return True
+
+
+def _verify_output(args: argparse.Namespace, mode: frozen.Mode, stream: TextIO) -> bool:
+    output = args.output.resolve()
+    root = repo_root()
+    if mode == frozen.RELAXED:
+        if root is None:
+            return True
+        if not output.is_relative_to(root.resolve() / RESULTS_DIRECTORY):
+            return True
+        stream.write(
+            f"--output {args.output} 落在仓库的 {RESULTS_DIRECTORY}/ 下，但本次走 RELAXED 通道"
+            "（--toy-data / --tiny-model 跳过冻结值与数据摘要）：放松冻结面的跑不得冒充正式曲线落库，"
+            "会覆盖冻结基准臂，请换一个临时 --output"
+        )
+        return False
+    if root is None:
+        stream.write(
+            "取不到仓库根目录（git rev-parse 失败）："
+            f"strict 模式要求 --output 落在仓库的 {RESULTS_DIRECTORY}/ 下"
+        )
+        return False
+    if not output.is_relative_to(root.resolve()):
+        stream.write(
+            f"--output {args.output} 不在仓库根目录 {root} 之下："
+            f"请写到仓库的 {RESULTS_DIRECTORY}/ 下"
+        )
+        return False
+    return True
+
+
+def _verify_probe(config: TrainingConfig, variant: Variant, stream: TextIO) -> bool:
+    try:
+        model = variant.build(config.model)
+        frozen.assert_independent_forward(model, frozen.probe_sample(config.model))
+    except frozen.FrozenSurfaceError as error:
+        stream.write(f"行为探针失败，拒绝启动：{error}\n")
+        return False
+    return True
+
+
+def _refuse_missing_data(args: argparse.Namespace, stream: TextIO) -> bool:
+    missing = frozen.missing_dataset_files(args.data_root)
+    if not missing:
+        return True
+    names = "、".join(path.name for path in missing[:4])
+    stream.write(
+        f"原始数据缺 {len(missing)} / {frozen.DATASET_FILES} 个文件"
+        f"（{names}{' 等' if len(missing) > 4 else ''}）\n"
+    )
+    stream.write(MISSING_DATA_GUIDANCE + "\n")
+    return False
 
 
 def _windows(
@@ -308,8 +592,12 @@ def _refuse_incomplete(check, stream: TextIO) -> int:
 
 
 def main(argv: Sequence[str] | None = None, stream: TextIO | None = None) -> int:
-    args = build_parser().parse_args(argv)
     if stream is None:
         cast(io.TextIOWrapper, sys.stdout).reconfigure(encoding="utf-8", line_buffering=True)
         stream = sys.stdout
+    try:
+        args = build_parser().parse_args(argv)
+    except UsageError as error:
+        stream.write(f"{error}\n")
+        return 1
     return args.run(args, stream)

@@ -32,7 +32,7 @@ def parameter_breakdown(model: nn.Module) -> dict:
     return {
         "total": _count(model),
         "by_module": {name: _count(module) for name, module in model.named_children()},
-        "head_first_layer": _count(model.get_submodule(HEAD_FIRST_LAYER)),
+        "head_first_layer": _optional_count(model, HEAD_FIRST_LAYER),
     }
 
 
@@ -60,3 +60,8 @@ def count_flops_per_window(model: nn.Module, config: ModelConfig) -> int:
 
 def _count(module: nn.Module) -> int:
     return sum(parameter.numel() for parameter in module.parameters())
+
+
+def _optional_count(model: nn.Module, path: str) -> int | None:
+    module = dict(model.named_modules()).get(path)
+    return None if module is None else _count(module)

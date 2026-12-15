@@ -396,7 +396,7 @@ def _profile_section(runs: list[Run], details: dict[tuple[str, int], Detail]) ->
 
 def _parameter_note(parameters: dict) -> list[str]:
     total = parameters.get("total", 0)
-    head = parameters.get("head_first_layer", 0)
+    head = parameters.get("head_first_layer") or 0
     notes = parameters.get("notes") or []
     if notes:
         return [str(note) for note in notes]

@@ -20,6 +20,8 @@ class ModelConfig:
 class TrainingConfig:
     subject: str
     seed: int
+    variant: str = "baseline"
+    config_name: str = "default"
     epochs: int = 2000
     batch_size: int = 72
     learning_rate: float = 2e-4
