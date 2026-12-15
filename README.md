@@ -1,5 +1,8 @@
 # EEG-Conformer on BCI IV-2a: Reproduction & Lightweight Improvements
 
+> **当前分支：`improve/filter-time-17`**
+> 在 `main` 基座上新增变体 `src/eegconformer_repro/variants/filter-time-17.py`（时域卷积核长 `filter_time_length`: 25 → 17）及全量实验结果 `results/filter-time-17/`。FLOPs 降幅 **21.77%**，9 受试者 × 3 种子配对主读数 **+0.04** 点（非劣单侧 *p* = 0.0297 < 0.05），三个次读数均未反转。详见 [docs/improvements/filter-time-17.md](docs/improvements/filter-time-17.md)。
+
 > **Abstract**
 > This repository provides an end-to-end, bit-reproducible implementation of **EEG-Conformer** (Song et al., *IEEE TNSRE* 2023) on the **BCI Competition IV-2a** motor imagery benchmark, together with a frozen paired-comparison harness for evaluating lightweight and accuracy-oriented model variants. Across 9 subjects × 3 seeds (27 runs), our reproduction achieves **78.64%** mean best-epoch test accuracy (κ = **0.7152**), closely matching the paper's reported **78.66%** (κ = **0.7155**). Under the same frozen protocol, we evaluate 14 improvement directions and verify two lightweight improvements that reduce single-window FLOPs by more than 20% while passing non-inferiority testing (margin *a* = 0.75 pp, one-sided *p* < 0.05) with no secondary-metric reversal:
 > - **`layer-cut-1`** (`num_layers`: 6 → 1): **−23.68% FLOPs**, **−12.49% params**, **+0.31 pp** paired accuracy (*p* = 0.0218).
